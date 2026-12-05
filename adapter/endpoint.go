@@ -15,6 +15,15 @@ type Endpoint interface {
 	IsEndpoint()
 }
 
+// ConstructedCloser is implemented by endpoints whose constructor already owns
+// resources, such as a userspace network stack, that are otherwise released
+// only by a cleanup registered at StartStateInitialize. A box calls it for every
+// endpoint after its scope closes, so it must be idempotent and safe whether or
+// not the endpoint was ever started.
+type ConstructedCloser interface {
+	CloseConstructed() error
+}
+
 type EndpointRegistry interface {
 	option.EndpointOptionsRegistry
 	Create(ctx context.Context, router Router, logger log.ContextLogger, tag string, endpointType string, options any) (Endpoint, error)
