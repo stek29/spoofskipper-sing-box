@@ -2,6 +2,7 @@ package endpoint
 
 import (
 	"context"
+	"slices"
 	"sync"
 
 	"github.com/sagernet/sing-box/adapter"
@@ -43,6 +44,25 @@ func (m *Manager) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 		}
 	}
 	return nil
+}
+
+// CloseConstructed releases what endpoint constructors own. Box.Close runs it
+// after the scope, so endpoints that never reached StartStateInitialize (an
+// unstarted box, a failed start or a later constructor error) still let go of
+// their resources. Endpoints closed by the scope treat it as a no-op.
+func (m *Manager) CloseConstructed() error {
+	m.access.Lock()
+	endpoints := slices.Clone(m.endpoints)
+	m.access.Unlock()
+	var errs []error
+	for _, endpoint := range slices.Backward(endpoints) {
+		if closer, ok := endpoint.(adapter.ConstructedCloser); ok {
+			if err := closer.CloseConstructed(); err != nil {
+				errs = append(errs, E.Cause(err, "close endpoint/", endpoint.Type(), "[", endpoint.Tag(), "]"))
+			}
+		}
+	}
+	return E.Errors(errs...)
 }
 
 func (m *Manager) StartEndpoint(endpoint adapter.Endpoint) error {

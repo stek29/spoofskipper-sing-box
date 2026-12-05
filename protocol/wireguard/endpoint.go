@@ -45,6 +45,7 @@ type Endpoint struct {
 	logger         logger.ContextLogger
 	localAddresses []netip.Prefix
 	endpoint       *wireguard.Endpoint
+	closeEndpoint  func() error
 	bindAccess     sync.Mutex
 	started        atomic.Bool
 }
@@ -132,13 +133,21 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
 		return nil, err
 	}
 	ep.endpoint = wgEndpoint
+	// The constructor already built the device and its network stack; close it
+	// once, from the scope or from CloseConstructed, whichever comes first.
+	ep.closeEndpoint = sync.OnceValue(wgEndpoint.Close)
 	return ep, nil
+}
+
+// CloseConstructed implements adapter.ConstructedCloser.
+func (w *Endpoint) CloseConstructed() error {
+	return w.closeEndpoint()
 }
 
 func (w *Endpoint) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 	switch stage {
 	case adapter.StartStateInitialize:
-		scope.Add(w.endpoint.Close)
+		scope.Add(w.closeEndpoint)
 	case adapter.StartStateStart:
 		return w.endpoint.Start(false)
 	case adapter.StartStatePostStart:

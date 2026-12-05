@@ -109,7 +109,7 @@ func Context(
 	return ctx
 }
 
-func New(options Options) (*Box, error) {
+func New(options Options) (_ *Box, err error) {
 	createdAt := time.Now()
 	ctx := options.Context
 	if ctx == nil {
@@ -146,7 +146,7 @@ func New(options Options) (*Box, error) {
 	ctx = pause.WithDefaultManager(ctx)
 	experimentalOptions := common.PtrValueOrDefault(options.Experimental)
 	debugOptions := common.PtrValueOrDefault(experimentalOptions.Debug)
-	err := checkDebugOptions(debugOptions)
+	err = checkDebugOptions(debugOptions)
 	if err != nil {
 		return nil, err
 	}
@@ -208,6 +208,12 @@ func New(options Options) (*Box, error) {
 	internalServices = append(internalServices, netnsManager)
 	dnsOptions := common.PtrValueOrDefault(options.DNS)
 	endpointManager := endpoint.NewManager(endpointRegistry)
+	defer func() {
+		if err != nil {
+			// No box will close the endpoints constructed before the failure.
+			_ = endpointManager.CloseConstructed()
+		}
+	}()
 	inboundManager := inbound.NewManager(inboundRegistry, endpointManager)
 	outboundManager := outbound.NewManager(outboundRegistry, endpointManager, routeOptions.Final)
 	if options.EnableOutboundUpdates {
@@ -480,7 +486,7 @@ func New(options Options) (*Box, error) {
 	if err != nil {
 		return nil, E.Cause(err, "initialize router")
 	}
-	return &Box{
+	instance := &Box{
 		outboundRegistry:    outboundRegistry,
 		network:             networkManager,
 		endpoint:            endpointManager,
@@ -501,7 +507,10 @@ func New(options Options) (*Box, error) {
 		internalService:     internalServices,
 		ntpService:          ntpService,
 		scope:               adapter.NewScope(ctx, logFactory.Logger()),
-	}, nil
+	}
+	// Registered first, so it runs after every scope cleanup.
+	instance.scope.Add(endpointManager.CloseConstructed)
+	return instance, nil
 }
 
 func (s *Box) PreStart() error {
