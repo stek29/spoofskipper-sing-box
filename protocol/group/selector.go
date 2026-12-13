@@ -62,10 +62,13 @@ func NewSelector(ctx context.Context, router adapter.Router, logger log.ContextL
 	if len(s.tags) == 0 {
 		return nil, E.New("missing tags")
 	}
-	for i, tag := range s.tags {
-		if slices.Contains(s.tags[:i], tag) {
+	tagSet := make(map[string]struct{}, len(s.tags))
+	for _, tag := range s.tags {
+		_, loaded := tagSet[tag]
+		if loaded {
 			return nil, E.New("duplicate tag: ", tag)
 		}
+		tagSet[tag] = struct{}{}
 	}
 	return s, nil
 }

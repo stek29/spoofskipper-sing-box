@@ -157,7 +157,7 @@ func TestLocalRuleSetReadiness(t *testing.T) {
 	defer s.Close()
 	for _, data := range []string{emptyPolicy, "bad"} {
 		write(data)
-		require.Error(t, s.reloadFile(path))
+		require.Error(t, s.reloadFile())
 		require.True(t, s.Match(&adapter.InboundContext{Domain: "protected.test"}))
 	}
 }
