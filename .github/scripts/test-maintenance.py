@@ -15,7 +15,8 @@ class DispatchRecoveryTest(unittest.TestCase):
     def test_existing_pr_dispatch_retry(self):
         workflow = SCRIPT.parent.parent / "workflows/upstream.yml"
         step = workflow.read_text().split("- name: Ensure checks on the current PR head", 1)[1]
-        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        script = step.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0]
+        script = textwrap.dedent(script)
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             gh = root / "gh"
@@ -84,8 +85,9 @@ class MaintenanceTest(unittest.TestCase):
         git(repo, "config", "user.email", "test@example.invalid")
         git(repo, "config", "commit.gpgsign", "false")
 
-    def run_update(self, version):
-        return subprocess.run(["bash", str(SCRIPT), version, str(self.upstream)], cwd=self.fork, text=True, capture_output=True)
+    def run_update(self, version, env=None):
+        return subprocess.run(["bash", str(SCRIPT), version, str(self.upstream)], cwd=self.fork, text=True,
+                              capture_output=True, env=dict(os.environ, **(env or {})))
 
     def test_merge_retains_patches_and_imports_source(self):
         result = self.run_update("v1.1.0")
@@ -107,9 +109,11 @@ class MaintenanceTest(unittest.TestCase):
         (self.fork / "source").write_text("patched same line\n")
         git(self.fork, "commit", "-am", "conflicting patch")
         head = git(self.fork, "rev-parse", "HEAD")
-        result = self.run_update("v1.1.0")
+        conflicts = pathlib.Path(self.tmp.name) / "conflicts"
+        result = self.run_update("v1.1.0", {"CONFLICTS_FILE": str(conflicts)})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("conflicts with the fork", result.stderr)
+        self.assertEqual(conflicts.read_text(), "source\n")
         self.assertEqual(git(self.fork, "rev-parse", "HEAD"), head)
         self.assertEqual(git(self.fork, "status", "--porcelain"), "")
         self.assertEqual((self.fork / "UPSTREAM_VERSION").read_text(), "v1.0.0\n")

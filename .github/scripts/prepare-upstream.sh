@@ -27,7 +27,11 @@ git fetch --no-tags "$upstream_url" "refs/tags/$target"
 upstream_commit=$(git rev-parse 'FETCH_HEAD^{commit}')
 # Keep the patch commits in history and let Git detect conflicts in their hooks.
 if ! git merge --no-ff --no-commit "$upstream_commit"; then
-  echo "Upstream $target conflicts with the fork; resolve in a reviewed PR." >&2
+  conflicts=$(git diff --name-only --diff-filter=U)
+  echo "Upstream $target conflicts with the fork in:" $conflicts >&2
+  if [[ -n "${CONFLICTS_FILE:-}" ]]; then
+    printf '%s\n' "$conflicts" > "$CONFLICTS_FILE"
+  fi
   git merge --abort
   exit 1
 fi
