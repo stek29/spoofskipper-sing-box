@@ -24,6 +24,7 @@ jobs:
       existing: ${{ steps.release.outputs.existing }}
       base: ${{ steps.release.outputs.base }}
       commit: ${{ steps.bundle.outputs.commit }}
+      conflicts: ${{ steps.conflicts.outputs.files }}
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5
         with:
@@ -51,13 +52,15 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           if [[ -n "$existing" ]]; then
             echo "existing=true" >> "$GITHUB_OUTPUT"
-            echo "Review pending; ensuring head checks: $existing" >> "$GITHUB_STEP_SUMMARY"
+            echo "Update PR already open; ensuring head checks and merging when green: $existing" >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Prepare or resume the candidate source
+        id: prepare
         if: steps.release.outputs.target != '' && steps.release.outputs.existing != 'true'
         env:
           TARGET: ${{ steps.release.outputs.target }}
           BRANCH: ${{ steps.release.outputs.branch }}
+          CONFLICTS_FILE: ${{ runner.temp }}/conflicts
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
@@ -68,6 +71,15 @@ jobs:
           else
             git switch -c "$BRANCH"
             bash .github/scripts/prepare-upstream.sh "$TARGET"
+          fi
+      - name: Report conflicting files
+        id: conflicts
+        if: failure() && steps.prepare.outcome == 'failure'
+        env:
+          CONFLICTS_FILE: ${{ runner.temp }}/conflicts
+        run: |
+          if [[ -s "$CONFLICTS_FILE" ]]; then
+            echo "files=$(tr -cd '[:alnum:]/._ -' < "$CONFLICTS_FILE")" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/setup-go@v5
         if: steps.release.outputs.target != '' && steps.release.outputs.existing != 'true'
@@ -135,7 +147,7 @@ jobs:
           Checks: source ancestry, updater merge/conflict tests, tagged patch race tests, vet, and CLI build.
           Evidence: $run_url
 
-          Candidate code runs in a read-only job without stored credentials. A separate job publishes the tested Git objects and explicitly dispatches checks on the PR branch. Human review is required; auto-merge is disabled. After merge, base-branch CI repeats checks and publishes the immutable module tag in FORK_VERSION. Review lifecycle, selector, and URLTest changes and run consumer integration tests before merging.
+          Candidate code runs in a read-only job without stored credentials. A separate job publishes the tested Git objects and explicitly dispatches checks on the PR branch. The updater merges this PR itself once those checks pass and the head still contains spoofskipper-v1.14, then dispatches base-branch CI, which repeats the checks and publishes the immutable module tag in FORK_VERSION. Failures open an issue labelled upstream-update.
           EOF
           git push origin "$COMMIT:refs/heads/$BRANCH"
           gh pr create --repo "$GITHUB_REPOSITORY" --base spoofskipper-v1.14 --head "$BRANCH" --title "Merge upstream $TARGET" --body-file "$body"
@@ -147,4 +159,95 @@ jobs:
             gh workflow run spoofskipper.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
           else
             echo "Current PR head already has running or successful dispatched checks."
+          fi
+      - name: Merge the PR once the checks on its head pass
+        id: merge
+        run: |
+          read -r number head < <(gh pr view "$BRANCH" --repo "$GITHUB_REPOSITORY" --json number,headRefOid --jq '"\(.number) \(.headRefOid)"')
+          base=$(gh api "repos/$GITHUB_REPOSITORY/branches/spoofskipper-v1.14" --jq .commit.sha)
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/compare/$base...$head" --jq .behind_by)" != 0 ]]; then
+            echo "PR #$number does not contain spoofskipper-v1.14 ($base); merging it would publish an untested tree." >&2
+            exit 1
+          fi
+          run=
+          for _ in $(seq 60); do
+            run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow spoofskipper.yml --branch "$BRANCH" --commit "$head" --event workflow_dispatch --json databaseId,status,conclusion --jq '[.[] | select(.status != "completed" or .conclusion == "success")][0].databaseId // empty')
+            [[ -n "$run" ]] && break
+            sleep 10
+          done
+          if [[ -z "$run" ]]; then
+            echo "No dispatched checks found on $head." >&2
+            exit 1
+          fi
+          gh run watch "$run" --repo "$GITHUB_REPOSITORY" --exit-status --interval 30 > /dev/null
+          gh pr merge "$number" --repo "$GITHUB_REPOSITORY" --merge --match-head-commit "$head"
+          merged=$(gh pr view "$number" --repo "$GITHUB_REPOSITORY" --json mergeCommit --jq .mergeCommit.oid)
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH" || true
+          echo "merged=$merged" >> "$GITHUB_OUTPUT"
+      - name: Run base-branch CI to publish the module tag
+        env:
+          MERGED: ${{ steps.merge.outputs.merged }}
+        run: |
+          [[ "$MERGED" =~ ^[0-9a-f]{40}$ ]]
+          # Merges made with GITHUB_TOKEN do not trigger push workflows, so dispatch explicitly.
+          gh workflow run spoofskipper.yml --repo "$GITHUB_REPOSITORY" --ref spoofskipper-v1.14
+          run=
+          for _ in $(seq 60); do
+            run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow spoofskipper.yml --branch spoofskipper-v1.14 --commit "$MERGED" --event workflow_dispatch --json databaseId --jq '.[0].databaseId // empty')
+            [[ -n "$run" ]] && break
+            sleep 10
+          done
+          if [[ -z "$run" ]]; then
+            echo "Base-branch CI for $MERGED did not start." >&2
+            exit 1
+          fi
+          gh run watch "$run" --repo "$GITHUB_REPOSITORY" --exit-status --interval 30 > /dev/null
+          version=$(gh api "repos/$GITHUB_REPOSITORY/contents/FORK_VERSION?ref=$MERGED" --jq .content | base64 -d)
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$version" --jq .ref
+          echo "Published $version from $MERGED" >> "$GITHUB_STEP_SUMMARY"
+
+  report:
+    needs: [validate, publish-pr]
+    if: always() && github.repository == 'stek29/spoofskipper-sing-box'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TARGET: ${{ needs.validate.outputs.target }}
+      CONFLICTS: ${{ needs.validate.outputs.conflicts }}
+      VALIDATE: ${{ needs.validate.result }}
+      PUBLISH: ${{ needs.publish-pr.result }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Open, update or close the upstream-update issue
+        run: |
+          label=upstream-update
+          gh label create "$label" --color D93F0B --description 'Unattended upstream update needs attention' --force > /dev/null
+          if [[ "$VALIDATE" == failure || "$PUBLISH" == failure ]]; then
+            title="Upstream update ${TARGET:-check} failed"
+            body="$RUNNER_TEMP/issue.md"
+            {
+              echo "The unattended upstream update failed: $RUN_URL"
+              echo
+              echo "validate: $VALIDATE, publish-pr: $PUBLISH"
+              if [[ -n "$CONFLICTS" ]]; then
+                echo
+                echo "Upstream $TARGET conflicts with the fork in:"
+                for file in $CONFLICTS; do echo "- \`$file\`"; done
+                echo
+                echo "To resolve: on a branch \`upstream/$TARGET\` from \`spoofskipper-v1.14\`, merge the upstream tag, fix the conflicts, write \`$TARGET\` to UPSTREAM_VERSION and \`$TARGET-ss.1\` to FORK_VERSION, keep \`.github/workflows\` unchanged, and push. The next updater run (weekly, or dispatched) tests, merges and tags it, then closes this issue."
+              fi
+            } > "$body"
+            issue=$(gh issue list --label "$label" --state open --json number,title | jq -r --arg t "$title" '[.[] | select(.title == $t)][0].number // empty')
+            if [[ -n "$issue" ]]; then
+              gh issue comment "$issue" --body-file "$body"
+            else
+              gh issue create --title "$title" --label "$label" --body-file "$body"
+            fi
+          elif [[ "$VALIDATE" == success && ( "$PUBLISH" == success || "$PUBLISH" == skipped ) ]]; then
+            for issue in $(gh issue list --label "$label" --state open --json number --jq '.[].number'); do
+              gh issue close "$issue" --comment "Resolved: $RUN_URL"
+            done
           fi

@@ -29,7 +29,8 @@ jobs:
         run: bash .github/scripts/check-fork.sh
 
   publish-tag:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/spoofskipper-v1.14'
+    # The upstream updater merges with GITHUB_TOKEN, which fires no push event, and dispatches this instead.
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/spoofskipper-v1.14'
     needs: test
     runs-on: ubuntu-latest
     permissions:
