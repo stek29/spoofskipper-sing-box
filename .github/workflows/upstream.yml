@@ -79,7 +79,7 @@ jobs:
           CONFLICTS_FILE: ${{ runner.temp }}/conflicts
         run: |
           if [[ -s "$CONFLICTS_FILE" ]]; then
-            echo "files=$(tr -cd '[:alnum:]/._ -' < "$CONFLICTS_FILE")" >> "$GITHUB_OUTPUT"
+            echo "files=$(tr '\n' ' ' < "$CONFLICTS_FILE" | tr -cd '[:alnum:]/._ -')" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/setup-go@v5
         if: steps.release.outputs.target != '' && steps.release.outputs.existing != 'true'
@@ -237,7 +237,7 @@ jobs:
                 echo "Upstream $TARGET conflicts with the fork in:"
                 for file in $CONFLICTS; do echo "- \`$file\`"; done
                 echo
-                echo "To resolve: on a branch \`upstream/$TARGET\` from \`spoofskipper-v1.14\`, merge the upstream tag, fix the conflicts, write \`$TARGET\` to UPSTREAM_VERSION and \`$TARGET-ss.1\` to FORK_VERSION, keep \`.github/workflows\` unchanged, and push. The next updater run (weekly, or dispatched) tests, merges and tags it, then closes this issue."
+                echo "To resolve: on a branch \`upstream/$TARGET\` from \`spoofskipper-v1.14\`, merge the upstream tag, fix the conflicts, write \`$TARGET\` to UPSTREAM_VERSION and \`$TARGET-ss.1\` to FORK_VERSION, and push. Conflicts limited to \`.github/workflows\` resolve automatically to the fork's side. The next updater run (weekly, or dispatched) tests, merges and tags it, then closes this issue."
               fi
             } > "$body"
             issue=$(gh issue list --label "$label" --state open --json number,title | jq -r --arg t "$title" '[.[] | select(.title == $t)][0].number // empty')

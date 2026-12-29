@@ -118,6 +118,29 @@ class MaintenanceTest(unittest.TestCase):
         self.assertEqual(git(self.fork, "status", "--porcelain"), "")
         self.assertEqual((self.fork / "UPSTREAM_VERSION").read_text(), "v1.0.0\n")
 
+    def test_workflow_conflicts_keep_the_fork_side(self):
+        (self.fork / ".github/workflows/release.yml").write_text("fork CI\n")
+        git(self.fork, "commit", "-am", "fork CI")
+        result = self.run_update("v1.1.0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.fork / ".github/workflows/release.yml").read_text(), "fork CI\n")
+        self.assertFalse((self.fork / ".github/workflows/new.yml").exists())
+        self.assertEqual((self.fork / "source").read_text(), "upstream two\n")
+        self.assertEqual((self.fork / "UPSTREAM_VERSION").read_text(), "v1.1.0\n")
+        self.assertEqual(git(self.fork, "status", "--porcelain"), "")
+
+    def test_source_conflict_still_stops_with_workflow_conflicts(self):
+        (self.fork / ".github/workflows/release.yml").write_text("fork CI\n")
+        (self.fork / "source").write_text("patched same line\n")
+        git(self.fork, "commit", "-am", "fork CI and source")
+        head = git(self.fork, "rev-parse", "HEAD")
+        conflicts = pathlib.Path(self.tmp.name) / "conflicts"
+        result = self.run_update("v1.1.0", {"CONFLICTS_FILE": str(conflicts)})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(conflicts.read_text(), "source\n")
+        self.assertEqual(git(self.fork, "rev-parse", "HEAD"), head)
+        self.assertEqual(git(self.fork, "status", "--porcelain"), "")
+
 
 if __name__ == "__main__":
     unittest.main()
