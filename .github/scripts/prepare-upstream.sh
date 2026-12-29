@@ -26,18 +26,27 @@ fi
 git fetch --no-tags "$upstream_url" "refs/tags/$target"
 upstream_commit=$(git rev-parse 'FETCH_HEAD^{commit}')
 # Keep the patch commits in history and let Git detect conflicts in their hooks.
+# CI belongs to this fork, so conflicts in .github/workflows resolve to the
+# fork's side below; any other conflict stops the update.
 if ! git merge --no-ff --no-commit "$upstream_commit"; then
-  conflicts=$(git diff --name-only --diff-filter=U)
-  echo "Upstream $target conflicts with the fork in:" $conflicts >&2
-  if [[ -n "${CONFLICTS_FILE:-}" ]]; then
-    printf '%s\n' "$conflicts" > "$CONFLICTS_FILE"
+  conflicts=$(git diff --name-only --diff-filter=U | grep -v '^\.github/workflows/' || true)
+  if [[ -n "$conflicts" ]]; then
+    echo "Upstream $target conflicts with the fork in:" $conflicts >&2
+    if [[ -n "${CONFLICTS_FILE:-}" ]]; then
+      printf '%s\n' "$conflicts" > "$CONFLICTS_FILE"
+    fi
+    git merge --abort
+    exit 1
   fi
+fi
+# GITHUB_TOKEN cannot import changed workflow files, and upstream publishing
+# automation must not replace the fork's checks: keep the fork's workflows.
+git restore --source=HEAD --staged --worktree -- .github/workflows
+if [[ -n $(git diff --name-only --diff-filter=U) ]]; then
+  echo 'Unresolved conflicts remain' >&2
   git merge --abort
   exit 1
 fi
-# CI belongs to this fork. GITHUB_TOKEN cannot import changed workflow files,
-# and upstream publishing automation must not replace the fork's checks.
-git restore --source=HEAD --staged --worktree -- .github/workflows
 printf '%s\n' "$target" > UPSTREAM_VERSION
 printf '%s-ss.1\n' "$target" > FORK_VERSION
 git add UPSTREAM_VERSION FORK_VERSION
